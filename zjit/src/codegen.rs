@@ -1,4 +1,5 @@
 use std::cell::Cell;
+use std::mem::zeroed;
 use std::rc::Rc;
 
 use crate::asm::Label;
@@ -312,6 +313,7 @@ fn gen_insn(cb: &mut CodeBlock, jit: &mut JITState, asm: &mut Assembler, functio
         Insn::SetLocal { val, ep_offset, level } => return gen_setlocal_with_ep(asm, opnd!(val), *ep_offset, *level),
         Insn::GetConstantPath { ic, state } => gen_get_constant_path(asm, *ic, &function.frame_state(*state)),
         Insn::SetIvar { self_val, id, val, state: _ } => return gen_setivar(asm, opnd!(self_val), *id, opnd!(val)),
+        Insn::CheckType { val, type_val } => gen_checktype(asm, opnd!(val), *type_val)?,
         Insn::SideExit { state, reason } => return gen_side_exit(jit, asm, reason, &function.frame_state(*state)),
         Insn::PutSpecialObject { value_type } => gen_putspecialobject(asm, *value_type),
         Insn::AnyToString { val, str, state } => gen_anytostring(asm, opnd!(val), opnd!(str), &function.frame_state(*state))?,
@@ -654,6 +656,63 @@ fn gen_if_false(jit: &mut JITState, asm: &mut Assembler, val: lir::Opnd, branch:
     asm.write_label(if_true);
 
     Some(())
+}
+
+fn gen_checktype(
+    asm: &mut Assembler,
+    val: lir::Opnd,
+    type_val: ruby_value_type,
+) ->Option<lir::Opnd> {
+    let val = asm.load(val);
+
+    //    /// Return whether the value is truthy or falsy in Ruby -- only nil and false are falsy.
+    //    pub fn test(self) -> bool {
+    //     let VALUE(cval) = self;
+    //     let VALUE(qnilval) = Qnil;
+    //     (cval & !qnilval) != 0
+    // }
+
+    // /// Return true if the number is an immediate integer, flonum or static symbol
+    // fn immediate_p(self) -> bool {
+    //     let VALUE(cval) = self;
+    //     let mask = RUBY_IMMEDIATE_MASK as usize;
+    //     (cval & mask) != 0
+    // }
+
+    // if it is immediate, test register will be not zero (jnz)
+    // if it is not immediate, test register will be zero (jz)
+    
+            
+
+    
+    let is_immediate: () = asm.test(val, RUBY_IMMEDIATE_MASK.into());
+    asm.jz(if_not_immediate.clone());
+
+    let ret;
+    let end_label = asm.new_label("end_checktype");
+    Some(ret);
+
+    let if_not_immediate: Target = asm.new_label("if_not_immediate");
+    let object_type: Opnd = asm.and(
+        Opnd::mem(64, val, RUBY_OFFSET_RBASIC_FLAGS),
+        Opnd::UImm(RUBY_T_MASK.into()));
+    asm.cmp(object_type, Opnd::UImm(type_val as u64));
+    ret = asm.csel_e(Qtrue.into(), Qfalse.into());
+
+    ret = 
+    // ---
+
+    // test val RUBY_IMMEDIATE_MASK.into()
+    // put 0 in test register if it is immediate
+    // put 1 in test register if it is not immediate
+    // jz if_not_immediate
+    // load false into return register
+    // jump to end
+    //if_not_immediate:
+    // and val, RUBY_OFFSET_RBASIC_FLAGS
+    // cmp type_val and test register
+    // if test register is equal, we return true, otherwise false
+    // end label
 }
 
 /// Compile a dynamic dispatch without block
