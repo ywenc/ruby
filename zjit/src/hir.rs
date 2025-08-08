@@ -554,6 +554,8 @@ pub enum Insn {
     ObjToString { val: InsnId, cd: *const rb_call_data, state: InsnId },
     AnyToString { val: InsnId, str: InsnId, state: InsnId },
 
+    CheckType { val: InsnId, type_val: ruby_value_type },
+
     /// Side-exit if val doesn't have the expected type.
     GuardType { val: InsnId, guard_type: Type, state: InsnId },
     /// Side-exit if val is not the expected VALUE.
@@ -766,6 +768,18 @@ impl<'a> std::fmt::Display for InsnPrinter<'a> {
             Insn::ArrayPush { array, val, .. } => write!(f, "ArrayPush {array}, {val}"),
             Insn::ObjToString { val, .. } => { write!(f, "ObjToString {val}") },
             Insn::AnyToString { val, str, .. } => { write!(f, "AnyToString {val}, str: {str}") },
+            Insn::CheckType { val, type_val, .. } => {
+                if *type_val == RUBY_T_STRING {
+                    write!(f, "CheckType T_STRING")?;
+                } else if *type_val == RUBY_T_ARRAY {
+                    write!(f, "CheckType T_ARRAY")?;
+                } else if *type_val == RUBY_T_HASH {
+                    write!(f, "CheckType T_HASH")?;
+                } else {
+                    write!(f, "CheckType invalid type")?;
+                };
+                write!(f, " , val: {val}")
+            },
             Insn::SideExit { reason, .. } => write!(f, "SideExit {reason}"),
             Insn::PutSpecialObject { value_type } => write!(f, "PutSpecialObject {value_type}"),
             Insn::Throw { throw_state, val } => {
@@ -1148,6 +1162,7 @@ impl Function {
                 str: find!(str),
                 state,
             },
+            CheckType { val, type_val } => CheckType { val: find!(*val), type_val: *type_val },
             &SendWithoutBlock { self_val, cd, ref args, state } => SendWithoutBlock {
                 self_val: find!(self_val),
                 cd: cd,
@@ -1277,6 +1292,7 @@ impl Function {
             Insn::ToArray { .. } => types::ArrayExact,
             Insn::ObjToString { .. } => types::BasicObject,
             Insn::AnyToString { .. } => types::String,
+            Insn::CheckType { .. } => types::BoolExact,
             Insn::GetLocal { .. } => types::BasicObject,
             // The type of Snapshot doesn't really matter; it's never materialized. It's used only
             // as a reference for FrameState, which we use to generate side-exit code.
@@ -1597,6 +1613,21 @@ impl Function {
                             self.make_equal_to(insn_id, str);
                         } else {
                             self.push_insn_id(block, insn_id);
+                        }
+                    }
+                    Insn::CheckType { val, type_val } => {
+                        let val_type = self.type_of(val);
+                        match val_type.known_value_type() {
+                            Some(known_val_type) => {
+                                if known_val_type == type_val {
+                                    let replacement = self.push_insn(block, Insn::Const { val: Const::CBool(true) });
+                                    self.make_equal_to(insn_id, replacement);
+                                } else {
+                                    let replacement = self.push_insn(block, Insn::Const { val: Const::CBool(false) });
+                                    self.make_equal_to(insn_id, replacement);
+                                }
+                            },
+                            _ => { self.push_insn_id(block, insn_id); }
                         }
                     }
                     _ => { self.push_insn_id(block, insn_id); }
@@ -1957,6 +1988,9 @@ impl Function {
                 worklist.push_back(val);
                 worklist.push_back(str);
                 worklist.push_back(state);
+            }
+            &Insn::CheckType { val, .. } => {
+                worklist.push_back(val);
             }
             &Insn::GetGlobal { state, .. } |
             &Insn::SideExit { state, .. } => worklist.push_back(state),
@@ -3202,6 +3236,12 @@ pub fn iseq_to_hir(iseq: *const rb_iseq_t) -> Result<Function, ParseError> {
                     let exit_id = fun.push_insn(block, Insn::Snapshot { state: exit_state });
                     let anytostring = fun.push_insn(block, Insn::AnyToString { val, str, state: exit_id });
                     state.stack_push(anytostring);
+                }
+                YARVINSN_checktype => {
+                    let type_val = get_arg(pc, 0).as_u32();
+                    let val = state.stack_pop()?;
+                    let insn_id = fun.push_insn(block, Insn::CheckType { val, type_val });
+                    state.stack_push(insn_id);
                 }
                 _ => {
                     // Unknown opcode; side-exit into the interpreter
@@ -5118,6 +5158,20 @@ mod tests {
               v5:BasicObject = ObjToString v3
               v7:String = AnyToString v3, str: v5
               SideExit UnknownOpcode(concatstrings)
+        "#]]);
+    }
+
+    #[test]
+    fn test_checktype_array() {
+        eval("[] in []");
+        assert_method_hir_with_opcode("test", YARVINSN_checktype, expect![[r#"
+            fn test:
+            bb0(v0:BasicObject):
+            v2:StringExact[VALUE(0x1000)] = Const Value(VALUE(0x1000))
+            v3:Fixnum[1] = Const Value(1)
+            v5:BasicObject = ObjToString v3
+            v7:String = AnyToString v3, str: v5
+            SideExit
         "#]]);
     }
 
